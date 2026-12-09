@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Bath Time Clock</title>
+<style>
+  :root {
+    --bg: #0b1f2e;
+    --calm1: #7fd6e8;
+    --calm2: #3aa9c9;
+    --calm3: #2185ad;
+    --red1: #ff6b5e;
+    --red2: #e8362c;
+    --red3: #c71f1c;
+    --btn: rgba(11, 31, 46, 0.78);
+  }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg);
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: #fff;
+  }
+  #stage { position: fixed; inset: 0; overflow: hidden; }
+
+  /* Clock face: largest circle that fits the screen */
+  #clock {
+    position: absolute; left: 50%; top: 50%;
+    width: 100vmin; height: 100vmin;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    overflow: hidden;
+    box-shadow: 0 0 0 1.2vmin rgba(255,255,255,0.10), 0 0 6vmin rgba(0,0,0,0.45);
+  }
+  #clock svg { display: block; width: 100%; height: 100%; }
+  /* Gentle pulse of the full red face when time is up */
+  #clock.done { animation: pulse 1.1s ease-in-out 6; }
+  @keyframes pulse {
+    0%, 100% { transform: translate(-50%, -50%) scale(1); filter: brightness(1); }
+    50% { transform: translate(-50%, -50%) scale(1.025); filter: brightness(1.18); }
+  }
+
+  /* Controls */
+  .controls {
+    position: absolute;
+    display: flex; gap: 2vmin; align-items: center; justify-content: center;
+    transition: opacity .6s ease;
+    z-index: 5;
+  }
+  .controls.faded { opacity: 0; pointer-events: none; }
+  /* Portrait: below the circle if there is room, otherwise over the lower part of the face */
+  .controls.bottom { left: 0; right: 0; bottom: max(2vmin, env(safe-area-inset-bottom)); }
+  /* Landscape: to the right of the circle if there is room, otherwise over the right edge */
+  .controls.side { bottom: max(2vmin, env(safe-area-inset-bottom)); right: max(2vmin, env(safe-area-inset-right)); flex-direction: column; }
+
+  button {
+    font: inherit; color: #fff; border: none; cursor: pointer;
+    border-radius: 999px;
+    background: var(--btn);
+    box-shadow: 0 0.4vmin 1.6vmin rgba(0,0,0,0.35), inset 0 0 0 0.3vmin rgba(255,255,255,0.18);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    min-width: min(12vh, 26vw); min-height: max(48px, 8vh);
+    padding: 1.2vh min(2.6vh, 4vw);
+    font-size: max(18px, 3.2vh);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.4em;
+  }
+  button:active { transform: scale(0.95); }
+  button.primary { background: rgba(40, 170, 110, 0.92); }
+  button[disabled] { opacity: 0.45; }
+
+  .ico { width: 1.05em; height: 1.05em; flex: none; }
+  .spk-off { display: none; }
+  .muted .spk-on { display: none; }
+  .muted .spk-off { display: inline; }
+  #btnSetSound.muted { opacity: 0.8; }
+
+  /* Set chooser */
+  #setPanel {
+    position: fixed; inset: 0; z-index: 10;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(5, 14, 22, 0.72);
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  }
+  #setPanel.open { display: flex; }
+  .card {
+    background: #13334a;
+    border-radius: 4vmin;
+    padding: 3vmin 3.5vmin;
+    box-shadow: 0 2vmin 6vmin rgba(0,0,0,0.5);
+    width: min(92vw, 92vh, 720px);
+    box-sizing: border-box;
+    text-align: center;
+  }
+  .card h2 { margin: 0 0 2vmin; font-size: clamp(22px, min(4.5vh, 8vw), 44px); font-weight: 800; white-space: nowrap; }
+  .grid {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 1.6vmin;
+  }
+  .grid button {
+    border-radius: 2.2vmin;
+    min-width: 0; min-height: 0;
+    aspect-ratio: 1 / 1;
+    padding: 0;
+    font-size: max(24px, 5.5vh);
+    font-weight: 800;
+    background: #1f4d6b;
+  }
+  .grid button.sel { background: #e8362c; box-shadow: 0 0 0 0.6vmin #fff, 0 0.4vmin 1.6vmin rgba(0,0,0,0.35); }
+  .setRow { display: flex; gap: 2vmin; justify-content: center; margin-top: 2.5vmin; flex-wrap: nowrap; }
+  .setRow button { min-height: 8vh; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="clock">
+    <svg viewBox="-500 -500 1000 1000" aria-label="Bath time clock">
+      <defs>
+        <radialGradient id="calmGrad" cx="38%" cy="32%" r="80%">
+          <stop offset="0%" stop-color="#a6e8f4"/>
+          <stop offset="55%" stop-color="#4cb6d4"/>
+          <stop offset="100%" stop-color="#1f7fa6"/>
+        </radialGradient>
+        <radialGradient id="redGrad" cx="38%" cy="32%" r="80%">
+          <stop offset="0%" stop-color="#ff8a7a"/>
+          <stop offset="55%" stop-color="#ea3a2f"/>
+          <stop offset="100%" stop-color="#bf1b18"/>
+        </radialGradient>
+      </defs>
+      <!-- calm background -->
+      <circle cx="0" cy="0" r="500" fill="url(#calmGrad)"/>
+      <!-- red wedge -->
+      <path id="wedge" d="" fill="url(#redGrad)"/>
+      <circle id="fullRed" cx="0" cy="0" r="500" fill="url(#redGrad)" opacity="0"/>
+      <!-- 12 o'clock marker so the start point is clear -->
+      <circle cx="0" cy="-470" r="14" fill="rgba(255,255,255,0.55)"/>
+    </svg>
+  </div>
+
+  <div class="controls bottom" id="controls">
+    <button id="btnStart" class="primary"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z" fill="currentColor"/></svg>Start</button>
+    <button id="btnStop"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="4.2" height="16" rx="1.4" fill="currentColor"/><rect x="13.8" y="4" width="4.2" height="16" rx="1.4" fill="currentColor"/></svg>Stop</button>
+    <button id="btnSet"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>Set</button>
+  </div>
+</div>
+
+<div id="setPanel" role="dialog" aria-modal="true" aria-label="Set bath time">
+  <div class="card">
+    <h2>How many minutes?</h2>
+    <div class="grid" id="minuteGrid"></div>
+    <div class="setRow">
+      <button id="btnSetSound" aria-label="Sound on/off"><svg class="ico spk-on" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><svg class="ico spk-off" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3z"/><path d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="setSoundLabel">Sound on</span></button>
+      <button id="btnSetCancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var MAX_MIN = 15;
+  var MIN_MIN = 1;
+  var DEFAULT_MIN = 5;
+
+  var state = {
+    durationMs: DEFAULT_MIN * 60000,
+    elapsedBefore: 0,     // ms elapsed in earlier run segments
+    runStart: null,       // performance.now() when current segment started
+    running: false,
+    done: false,
+    muted: false,
+    minutes: DEFAULT_MIN
+  };
+
+  var clock = document.getElementById('clock');
+  var wedge = document.getElementById('wedge');
+  var fullRed = document.getElementById('fullRed');
+  var controls = document.getElementById('controls');
+  var btnStart = document.getElementById('btnStart');
+  var btnStop = document.getElementById('btnStop');
+  var btnSet = document.getElementById('btnSet');
+  var setSoundLabel = document.getElementById('setSoundLabel');
+  var setPanel = document.getElementById('setPanel');
+  var minuteGrid = document.getElementById('minuteGrid');
+  var btnSetSound = document.getElementById('btnSetSound');
+  var btnSetCancel = document.getElementById('btnSetCancel');
+
+  /* ---------- Time ---------- */
+  function elapsed() {
+    var e = state.elapsedBefore;
+    if (state.running && state.runStart !== null) e += performance.now() - state.runStart;
+    return Math.min(e, state.durationMs);
+  }
+  function progress() {
+    return state.durationMs > 0 ? elapsed() / state.durationMs : 0;
+  }
+
+  function start() {
+    if (state.running) return;
+    if (state.done) reset();
+    unlockAudio();
+    state.running = true;
+    state.runStart = performance.now();
+    lastTickSecond = Math.floor(elapsed() / 1000);
+    requestWakeLock();
+    scheduleFade();
+    btnStart.disabled = true;
+    btnStop.disabled = false;
+  }
+
+  function stop() {
+    if (!state.running) return;
+    state.elapsedBefore = elapsed();
+    state.running = false;
+    state.runStart = null;
+    releaseWakeLock();
+    showControls();
+    btnStart.disabled = false;
+  }
+
+  function reset() {
+    state.elapsedBefore = 0;
+    state.runStart = null;
+    state.running = false;
+    state.done = false;
+    clock.classList.remove('done');
+    lastTickSecond = 0;
+    releaseWakeLock();
+    showControls();
+    btnStart.disabled = false;
+  }
+
+  function setMinutes(m) {
+    m = Math.round(Number(m));
+    if (!isFinite(m)) m = DEFAULT_MIN;
+    m = Math.max(MIN_MIN, Math.min(MAX_MIN, m));
+    state.minutes = m;
+    state.durationMs = m * 60000;
+    reset();
+    draw();
+  }
+
+  function finish() {
+    state.running = false;
+    state.runStart = null;
+    state.elapsedBefore = state.durationMs;
+    state.done = true;
+    releaseWakeLock();
+    playChime();
+    clock.classList.remove('done');
+    void clock.offsetWidth; // restart animation
+    clock.classList.add('done');
+    showControls();
+    btnStart.disabled = false;
+  }
+
+  /* ---------- Drawing ---------- */
+  function draw() {
+    var p = progress();
+    if (p >= 1) {
+      wedge.setAttribute('d', '');
+      fullRed.setAttribute('opacity', '1');
+      return;
+    }
+    fullRed.setAttribute('opacity', '0');
+    if (p <= 0) { wedge.setAttribute('d', ''); return; }
+    var a = p * 2 * Math.PI;
+    var R = 500;
+    var x = R * Math.sin(a);       // clockwise from 12 o'clock
+    var y = -R * Math.cos(a);
+    var large = p > 0.5 ? 1 : 0;
+    wedge.setAttribute('d', 'M0,0 L0,' + (-R) + ' A' + R + ',' + R + ' 0 ' + large + ',1 ' + x.toFixed(3) + ',' + y.toFixed(3) + ' Z');
+  }
+
+  function loop() {
+    if (state.running) {
+      var e = elapsed();
+      var sec = Math.floor(e / 1000);
+      if (sec > lastTickSecond && e < state.durationMs) {
+        playTick(sec);
+        lastTickSecond = sec;
+      }
+      if (e >= state.durationMs) finish();
+    }
+    draw();
+    requestAnimationFrame(loop);
+  }
+  var lastTickSecond = 0;
+
+  /* ---------- Sound (Web Audio, generated, no files) ---------- */
+  var actx = null;
+  function unlockAudio() {
+    try {
+      if (!actx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        actx = new AC();
+      }
+      if (actx.state === 'suspended') actx.resume();
+      // iOS: play a silent buffer to fully unlock
+      var b = actx.createBuffer(1, 1, 22050);
+      var s = actx.createBufferSource();
+      s.buffer = b; s.connect(actx.destination); s.start(0);
+    } catch (e) {}
+  }
+
+  // Soft wooden "tick" / "tock": short filtered noise click + gentle tone
+  function playTick(sec) {
+    if (state.muted || !actx) return;
+    try {
+      var t = actx.currentTime;
+      var tick = (sec % 2 === 1);
+      var freq = tick ? 1250 : 900;      // tick higher, tock lower
+      var o = actx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.7, t + 0.06);
+      var g = actx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+      o.connect(g); g.connect(actx.destination);
+      o.start(t); o.stop(t + 0.08);
+    } catch (e) {}
+  }
+
+  // Happy end tune: a bouncy major-key jingle, about 7 seconds, with a held chord at the end
+  function playChime() {
+    if (state.muted || !actx) return;
+    try {
+      // [frequency Hz, start seconds, length seconds]
+      var C5 = 523.25, D5 = 587.33, E5 = 659.25, F5 = 698.46, G5 = 783.99, A5 = 880.00, B5 = 987.77;
+      var C6 = 1046.50, D6 = 1174.66, E6 = 1318.51, G6 = 1567.98;
+      var melody = [
+        [C5, 0.00, 0.28], [E5, 0.28, 0.28], [G5, 0.56, 0.28], [C6, 0.84, 0.42],
+        [G5, 1.32, 0.22], [A5, 1.54, 0.22], [B5, 1.76, 0.22], [C6, 1.98, 0.40],
+        [E6, 2.46, 0.28], [D6, 2.74, 0.22], [C6, 2.96, 0.28], [G5, 3.24, 0.36],
+        [C6, 3.68, 0.22], [E6, 3.90, 0.22], [G6, 4.12, 0.55]
+      ];
+      var base = actx.currentTime + 0.05;
+      function bell(freq, t, dur, peak) {
+        // Bright bell: fundamental plus a soft octave and a sparkle
+        [[1, 1], [2, 0.28], [3, 0.08]].forEach(function (h) {
+          var o = actx.createOscillator();
+          o.type = 'sine';
+          o.frequency.value = freq * h[0];
+          var g = actx.createGain();
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(peak * h[1], t + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          o.connect(g); g.connect(actx.destination);
+          o.start(t); o.stop(t + dur + 0.05);
+        });
+      }
+      melody.forEach(function (n) {
+        bell(n[0], base + n[1], n[2] + 0.35, 0.16);
+      });
+      // Held happy chord: C E G, ringing out to about 7 seconds
+      [C6, E6, G6].forEach(function (f) {
+        bell(f, base + 4.75, 2.4, 0.09);
+      });
+    } catch (e) {}
+  }
+
+  function setMuted(m) {
+    state.muted = !!m;
+    setSoundLabel.textContent = state.muted ? 'Sound off' : 'Sound on';
+    btnSetSound.classList.toggle('muted', state.muted);
+    btnSetSound.setAttribute('aria-pressed', state.muted ? 'true' : 'false');
+    try { localStorage.setItem('bathClockMuted', state.muted ? '1' : '0'); } catch (e) {}
+  }
+  try { if (localStorage.getItem('bathClockMuted') === '1') setMuted(true); } catch (e) {}
+
+  /* ---------- Wake lock ---------- */
+  var wakeLock = null;
+  function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        navigator.wakeLock.request('screen').then(function (wl) {
+          wakeLock = wl;
+          wl.addEventListener('release', function () { wakeLock = null; });
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+  function releaseWakeLock() {
+    try { if (wakeLock) { wakeLock.release(); } } catch (e) {}
+    wakeLock = null;
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.running) requestWakeLock();
+  });
+
+  /* ---------- Controls fading ---------- */
+  var fadeTimer = null;
+  function showControls() {
+    controls.classList.remove('faded');
+    clearTimeout(fadeTimer);
+    if (state.running && !setPanel.classList.contains('open')) scheduleFade();
+  }
+  function scheduleFade() {
+    clearTimeout(fadeTimer);
+    fadeTimer = setTimeout(function () {
+      if (state.running) controls.classList.add('faded');
+    }, 4000);
+  }
+  document.getElementById('stage').addEventListener('pointerdown', function (ev) {
+    if (controls.contains(ev.target)) return;
+    showControls();
+  });
+
+  /* ---------- Layout of controls ---------- */
+  function layoutControls() {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var d = Math.min(vw, vh);
+    controls.classList.remove('bottom', 'side');
+    controls.style.right = '';
+    controls.style.bottom = '';
+    if (vw >= vh) {
+      controls.classList.add('side');
+      // room beside circle?
+      // Anchor in the bottom-right corner, where the circle curves away.
+    } else {
+      controls.classList.add('bottom');
+      var below = (vh - d) / 2;
+      controls.style.bottom = below > 80 ? Math.max(8, below / 2 - controls.offsetHeight / 2) + 'px' : '';
+    }
+  }
+  window.addEventListener('resize', layoutControls);
+  window.addEventListener('orientationchange', function () { setTimeout(layoutControls, 200); });
+
+  /* ---------- Set chooser ---------- */
+  for (var i = MIN_MIN; i <= MAX_MIN; i++) {
+    (function (m) {
+      var b = document.createElement('button');
+      b.textContent = m;
+      b.setAttribute('data-min', m);
+      b.setAttribute('aria-label', m + (m === 1 ? ' minute' : ' minutes'));
+      b.addEventListener('click', function () {
+        unlockAudio();
+        setMinutes(m);
+        closeSet();
+      });
+      minuteGrid.appendChild(b);
+    })(i);
+  }
+  function openSet() {
+    unlockAudio();
+    Array.prototype.forEach.call(minuteGrid.children, function (b) {
+      b.classList.toggle('sel', Number(b.getAttribute('data-min')) === state.minutes);
+    });
+    setPanel.classList.add('open');
+    showControls();
+    controls.classList.add('faded');
+  }
+  function closeSet() {
+    setPanel.classList.remove('open');
+    showControls();
+  }
+
+  btnStart.addEventListener('click', start);
+  btnStop.addEventListener('click', stop);
+  btnSet.addEventListener('click', openSet);
+  btnSetCancel.addEventListener('click', closeSet);
+  btnSetSound.addEventListener('click', function () { unlockAudio(); setMuted(!state.muted); });
+  setPanel.addEventListener('click', function (ev) { if (ev.target === setPanel) closeSet(); });
+
+  // Prevent double-tap zoom / pinch on iOS
+  document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+  document.addEventListener('dblclick', function (e) { e.preventDefault(); });
+
+  layoutControls();
+
+  // Screenshot/testing helper: ?elapsedSec=150 shows a frozen moment of a 5-min countdown
+  try {
+    var q = new URLSearchParams(location.search);
+    if (q.has('minutes')) setMinutes(q.get('minutes'));
+    if (q.has('elapsedSec')) {
+      state.elapsedBefore = Math.min(Number(q.get('elapsedSec')) * 1000, state.durationMs);
+      if (state.elapsedBefore >= state.durationMs) { state.done = true; clock.classList.add('done'); }
+    }
+    if (q.get('set') === '1') openSet();
+  } catch (e) {}
+
+  draw();
+  requestAnimationFrame(loop);
+
+  // Expose for automated tests
+  window.BathClock = {
+    start: start, stop: stop, reset: reset, setMinutes: setMinutes,
+    state: state, progress: progress, elapsed: elapsed
+  };
+})();
+</script>
+</body>
+</html>
