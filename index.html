@@ -117,6 +117,7 @@
   .grid button.sel { background: #e8362c; box-shadow: 0 0 0 0.6vmin #fff, 0 0.4vmin 1.6vmin rgba(0,0,0,0.35); }
   .setRow { display: flex; gap: 2vmin; justify-content: center; margin-top: 2.5vmin; flex-wrap: nowrap; }
   .setRow button { min-height: 8vh; }
+  audio { display: none; }
 </style>
 </head>
 <body>
@@ -163,6 +164,10 @@
   </div>
 </div>
 
+<audio id="snd-silent" src="silent.mp3" preload="auto" playsinline></audio>
+<audio id="snd-tick" src="tick.mp3" preload="auto" playsinline></audio>
+<audio id="snd-tock" src="tock.mp3" preload="auto" playsinline></audio>
+<audio id="snd-end" src="end.mp3" preload="auto" playsinline></audio>
 <script>
 (function () {
   'use strict';
@@ -298,18 +303,12 @@
   var lastTickSecond = 0;
 
   /* ---------- Sound ----------
-     iPhone silent switch mutes the Web Audio API, but not an <audio> element.
-     So ticks and the end tune are built as WAV clips and played through <audio>.
-     navigator.audioSession.type = 'playback' is also set, where Safari supports it. */
-  var tickAudio = new Audio();
-  var tockAudio = new Audio();
-  var endAudio = new Audio();
-  var unlockAudioEl = new Audio();
-  [tickAudio, tockAudio, endAudio, unlockAudioEl].forEach(function (a) {
-    a.preload = 'auto';
-    a.setAttribute('playsinline', '');
-  });
-  var mediaUnlocked = false;
+     Sound files are real MP3s hosted next to this page (tick.mp3, tock.mp3, end.mp3).
+     iPhone plays <audio> files even when the silent switch is on. Generated blob: URLs
+     are unreliable on iPhone, so they are not used. */
+  var tickAudio = document.getElementById('snd-tick');
+  var tockAudio = document.getElementById('snd-tock');
+  var endAudio = document.getElementById('snd-end');
 
   function preferPlaybackSession() {
     try {
@@ -317,107 +316,26 @@
     } catch (e) {}
   }
 
-  function wavUrl(samples, sampleRate) {
-    var n = samples.length;
-    var buf = new ArrayBuffer(44 + n * 2);
-    var v = new DataView(buf);
-    function str(o, t) { for (var i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); }
-    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
-    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
-    v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-    str(36, 'data'); v.setUint32(40, n * 2, true);
-    for (var i = 0; i < n; i++) {
-      var x = Math.max(-1, Math.min(1, samples[i]));
-      v.setInt16(44 + i * 2, x < 0 ? x * 32768 : x * 32767, true);
-    }
-    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-  }
-
-  // Clear clock tick / tock: a sharp wooden click plus a short tone, loud enough for a toddler to notice.
-  function makeClick(freq, sampleRate) {
-    var dur = 0.16;
-    var n = Math.floor(sampleRate * dur);
-    var out = new Float32Array(n);
-    for (var i = 0; i < n; i++) {
-      var t = i / sampleRate;
-      var env = Math.exp(-t * 28);
-      var tone = Math.sin(2 * Math.PI * freq * t);
-      var knock = Math.sin(2 * Math.PI * freq * 2.3 * t) * Math.exp(-t * 55);
-      var noise = (Math.random() * 2 - 1) * Math.exp(-t * 90);
-      out[i] = (tone * 0.72 + knock * 0.35 + noise * 0.25) * env;
-    }
-    // normalize to a strong peak
-    var peak = 0;
-    for (var j = 0; j < n; j++) peak = Math.max(peak, Math.abs(out[j]));
-    if (peak > 0) for (var k = 0; k < n; k++) out[k] = out[k] / peak * 0.85;
-    return out;
-  }
-
-  function makeEndTune(sampleRate) {
-    var C5 = 523.25, D5 = 587.33, E5 = 659.25, G5 = 783.99, A5 = 880.00, B5 = 987.77;
-    var C6 = 1046.50, D6 = 1174.66, E6 = 1318.51, G6 = 1567.98;
-    var melody = [
-      [C5, 0.00, 0.28], [E5, 0.28, 0.28], [G5, 0.56, 0.28], [C6, 0.84, 0.42],
-      [G5, 1.32, 0.22], [A5, 1.54, 0.22], [B5, 1.76, 0.22], [C6, 1.98, 0.40],
-      [E6, 2.46, 0.28], [D6, 2.74, 0.22], [C6, 2.96, 0.28], [G5, 3.24, 0.36],
-      [C6, 3.68, 0.22], [E6, 3.90, 0.22], [G6, 4.12, 0.55]
-    ];
-    var chord = [[C6, 4.75, 2.6], [E6, 4.75, 2.6], [G6, 4.75, 2.6]];
-    var total = 7.6;
-    var n = Math.floor(sampleRate * total);
-    var out = new Float32Array(n);
-    function addBell(freq, start, dur, peak) {
-      var i0 = Math.floor(start * sampleRate);
-      var len = Math.floor(dur * sampleRate);
-      for (var i = 0; i < len; i++) {
-        var idx = i0 + i;
-        if (idx >= n) break;
-        var t = i / sampleRate;
-        var env = Math.exp(-t * (2.2 / Math.max(dur, 0.2)));
-        var attack = Math.min(1, t / 0.012);
-        var s = Math.sin(2 * Math.PI * freq * t)
-          + 0.28 * Math.sin(2 * Math.PI * freq * 2 * t)
-          + 0.08 * Math.sin(2 * Math.PI * freq * 3 * t);
-        out[idx] += s * env * attack * peak;
-      }
-    }
-    melody.forEach(function (note) { addBell(note[0], note[1], note[2] + 0.45, 0.34); });
-    chord.forEach(function (note) { addBell(note[0], note[1], note[2], 0.22); });
-    var peak = 0;
-    for (var j = 0; j < n; j++) peak = Math.max(peak, Math.abs(out[j]));
-    if (peak > 0) for (var k = 0; k < n; k++) out[k] = out[k] / peak * 0.9;
-    return out;
-  }
-
-  (function prepareSounds() {
-    var sr = 22050;
-    tickAudio.src = wavUrl(makeClick(1760, sr), sr);
-    tockAudio.src = wavUrl(makeClick(880, sr), sr);
-    endAudio.src = wavUrl(makeEndTune(sr), sr);
-  })();
-
+  var silentAudio = document.getElementById('snd-silent');
   function unlockAudio() {
     preferPlaybackSession();
-    if (mediaUnlocked) return;
-    mediaUnlocked = true;
-    // Unlock a separate silent clip so this cannot pause the real tick.
+    // Play a silent hosted clip during the tap. This unlocks audio on iPhone
+    // without pausing the tick, tock, or end tune.
+    if (!silentAudio || silentAudio.dataset.primed === '1') return;
+    silentAudio.dataset.primed = '1';
     try {
-      var sr = 8000;
-      unlockAudioEl.src = wavUrl(new Float32Array(Math.floor(sr * 0.05)), sr);
-      var p = unlockAudioEl.play();
-      if (p && p.catch) p.catch(function () {});
-    } catch (e) {}
+      var p = silentAudio.play();
+      if (p && p.catch) p.catch(function () { silentAudio.dataset.primed = '0'; });
+    } catch (e) { silentAudio.dataset.primed = '0'; }
   }
 
   function playClip(a) {
-    if (state.muted) return;
+    if (state.muted || !a) return;
     preferPlaybackSession();
     try {
       a.pause();
       a.currentTime = 0;
       a.muted = false;
-      a.volume = 1;
       var p = a.play();
       if (p && p.catch) p.catch(function () {});
     } catch (e) {}
