@@ -117,7 +117,15 @@
   .grid button.sel { background: #e8362c; box-shadow: 0 0 0 0.6vmin #fff, 0 0.4vmin 1.6vmin rgba(0,0,0,0.35); }
   .setRow { display: flex; gap: 2vmin; justify-content: center; margin-top: 2.5vmin; flex-wrap: nowrap; }
   .setRow button { min-height: 8vh; }
-  audio { display: none; }
+  audio.snd {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0.01;
+    left: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
 </style>
 </head>
 <body>
@@ -164,10 +172,7 @@
   </div>
 </div>
 
-<audio id="snd-silent" src="silent.mp3" preload="auto" playsinline></audio>
-<audio id="snd-tick" src="tick.mp3" preload="auto" playsinline></audio>
-<audio id="snd-tock" src="tock.mp3" preload="auto" playsinline></audio>
-<audio id="snd-end" src="end.mp3" preload="auto" playsinline></audio>
+<audio id="snd" class="snd" playsinline></audio>
 <script>
 (function () {
   'use strict';
@@ -303,51 +308,95 @@
   var lastTickSecond = 0;
 
   /* ---------- Sound ----------
-     Sound files are real MP3s hosted next to this page (tick.mp3, tock.mp3, end.mp3).
-     iPhone plays <audio> files even when the silent switch is on. Generated blob: URLs
-     are unreliable on iPhone, so they are not used. */
-  var tickAudio = document.getElementById('snd-tick');
-  var tockAudio = document.getElementById('snd-tock');
-  var endAudio = document.getElementById('snd-end');
+     One sound file holds the tick, the tock and the end tune.
+     It is decoded once and played with the Web Audio API, which can start a
+     slice at any time after the Start tap.
+     The output is sent into one <audio> element through a live stream, because
+     iPhone treats that element as media and does not mute it with the silent switch.
+     iPhone also only keeps playing later sounds on an <audio> element that a tap
+     already started, so this one element stays playing. */
+  var snd = document.getElementById('snd');
+  var SEG = {
+    tick: { start: 0.50, dur: 0.28 },
+    tock: { start: 1.18, dur: 0.28 },
+    end:  { start: 1.86, dur: 7.55 }
+  };
+  var audioCtx = null;
+  var streamDest = null;
+  var soundBuffer = null;
+  var soundLoading = null;
+  var outputStarted = false;
 
-  function preferPlaybackSession() {
-    try {
-      if (navigator.audioSession) navigator.audioSession.type = 'playback';
-    } catch (e) {}
+  function getCtx() {
+    if (audioCtx) return audioCtx;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+    if (audioCtx.createMediaStreamDestination && snd && 'srcObject' in snd) {
+      streamDest = audioCtx.createMediaStreamDestination();
+      snd.srcObject = streamDest.stream;
+    }
+    return audioCtx;
   }
 
-  var silentAudio = document.getElementById('snd-silent');
+  function loadSound() {
+    if (soundBuffer) return Promise.resolve(soundBuffer);
+    if (soundLoading) return soundLoading;
+    var ctx = getCtx();
+    if (!ctx) return Promise.resolve(null);
+    soundLoading = fetch('clock-sounds.wav').then(function (r) { return r.arrayBuffer(); }).then(function (ab) {
+      return ctx.decodeAudioData(ab);
+    }).then(function (buf) {
+      soundBuffer = buf;
+      return buf;
+    }).catch(function () {
+      soundLoading = null;
+      return null;
+    });
+    return soundLoading;
+  }
+
   function unlockAudio() {
-    preferPlaybackSession();
-    // Play a silent hosted clip during the tap. This unlocks audio on iPhone
-    // without pausing the tick, tock, or end tune.
-    if (!silentAudio || silentAudio.dataset.primed === '1') return;
-    silentAudio.dataset.primed = '1';
-    try {
-      var p = silentAudio.play();
-      if (p && p.catch) p.catch(function () { silentAudio.dataset.primed = '0'; });
-    } catch (e) { silentAudio.dataset.primed = '0'; }
+    var ctx = getCtx();
+    if (ctx && ctx.state === 'suspended') {
+      try { ctx.resume(); } catch (e) {}
+    }
+    loadSound();
+    if (snd && !outputStarted) {
+      try {
+        var p = snd.play();
+        outputStarted = true;
+        if (p && p.catch) p.catch(function () { outputStarted = false; });
+      } catch (e) { outputStarted = false; }
+    }
   }
 
-  function playClip(a) {
-    if (state.muted || !a) return;
-    preferPlaybackSession();
-    try {
-      a.pause();
-      a.currentTime = 0;
-      a.muted = false;
-      var p = a.play();
-      if (p && p.catch) p.catch(function () {});
-    } catch (e) {}
+  function playSegment(seg) {
+    if (state.muted || !seg) return;
+    unlockAudio();
+    var ctx = getCtx();
+    if (!ctx) return;
+    loadSound().then(function (buf) {
+      if (!buf || state.muted) return;
+      try {
+        var src = ctx.createBufferSource();
+        src.buffer = buf;
+        if (streamDest) src.connect(streamDest);
+        else src.connect(ctx.destination);
+        src.start(0, seg.start, seg.dur);
+      } catch (e) {}
+    });
   }
 
   function playTick(sec) {
-    playClip((sec % 2 === 1) ? tickAudio : tockAudio);
+    playSegment((sec % 2 === 1) ? SEG.tick : SEG.tock);
   }
 
   function playChime() {
-    playClip(endAudio);
+    playSegment(SEG.end);
   }
+
+  loadSound();
 
   function setMuted(m) {
     state.muted = !!m;
